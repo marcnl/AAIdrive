@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: AndroidAutoIdrive_SpotifyApiKey=<your spotify client id> docker/build-apk.sh
+# Usage: docker/build-apk.sh   (client id from spotify.properties, or AndroidAutoIdrive_SpotifyApiKey=<id> to override)
 # Produces docker/out/*.apk. Everything (SDK, Gradle cache, signing key) lives in docker volumes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,6 +12,6 @@ docker run --rm \
     -v aaidrive-gradle:/root/.gradle \
     -v aaidrive-android:/root/.android \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-    -e AndroidAutoIdrive_SpotifyApiKey="${AndroidAutoIdrive_SpotifyApiKey:-unset}" \
+    ${AndroidAutoIdrive_SpotifyApiKey:+-e AndroidAutoIdrive_SpotifyApiKey="$AndroidAutoIdrive_SpotifyApiKey"} \
     -e GRADLE_TASK="${GRADLE_TASK:-assembleNomapNonalyticsFullDebug}" \
     aaidrive-builder

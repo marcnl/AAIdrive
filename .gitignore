@@ -18,4 +18,9 @@
 sentry.properties
 _site
 .sass-cache
-spotify-app-remote/builddocker/out/
+spotify-app-remote/build
+docker/out/
+keystore.properties
+spotify.properties
+*.jks
+!keystore.jks.enc

@@ -32,7 +32,7 @@ import java.util.*
 class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val webApi: SpotifyWebApi, val appSettings: MutableAppSettings, val isProbing: Boolean): MusicAppController {
 	companion object {
 		const val TAG = "SpotifyAppController"
-		const val REDIRECT_URI = "me.hufman.androidautoidrive://spotify_callback"
+		val REDIRECT_URI: String = BuildConfig.SPOTIFY_REDIRECT_URI
 
 		fun getClientId(context: Context): String {
 			return context.packageManager.getApplicationInfoCompat(context.packageName, PackageManager.GET_META_DATA)

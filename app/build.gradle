@@ -28,6 +28,17 @@ apply from: 'buildtools/preprocess_resources.gradle'
 def runProguardInDebug = false
 def isRunningOnCI = System.getenv("CI") == "true"
 
+// Fork-local settings, gitignored: keystore.properties (signing) and spotify.properties (client id)
+def loadLocalProps = { String name ->
+    def props = new Properties()
+    def f = rootProject.file(name)
+    if (f.exists()) f.withInputStream { props.load(it) }
+    return props
+}
+def keystoreProps = loadLocalProps("keystore.properties")
+def spotifyProps = loadLocalProps("spotify.properties")
+def spotifyClientId = System.env.AndroidAutoIdrive_SpotifyApiKey ?: spotifyProps.getProperty("spotifyClientId") ?: AndroidAutoIdrive_SpotifyApiKey
+
 final BUILD_DATE = new Date().toZonedDateTime().toEpochSecond()
 
 base {
@@ -47,7 +58,7 @@ android {
         }
     }
     defaultConfig {
-        applicationId "me.hufman.androidautoidrive"
+        applicationId "me.hufman.androidautoidrive.mine"
         compileSdk 35
         minSdkVersion 23
         targetSdkVersion 36
@@ -58,9 +69,12 @@ android {
         testInstrumentationRunner 'me.hufman.androidautoidrive.DexOpenerAndroidJUnitRunner'
         buildConfigField "long", "COMMIT_TIME", ((grgit != null && !androidGitVersion.name().contains("-dirty")) ? grgit.head().dateTime.toEpochSecond() : BUILD_DATE) + "L"
         manifestPlaceholders = [
-                spotify_api_key: System.env.AndroidAutoIdrive_SpotifyApiKey ? System.env.AndroidAutoIdrive_SpotifyApiKey : AndroidAutoIdrive_SpotifyApiKey,
+                spotify_api_key: spotifyClientId,
                 appAuthRedirectScheme: applicationId
         ]
+
+        // Spotify redirect URI follows the applicationId, so register exactly this in the Spotify dashboard
+        buildConfigField "String", "SPOTIFY_REDIRECT_URI", '"' + applicationId + '://spotify_callback"'
 
         // show the Audio Context option for advanced users
         // Forcing it is only useful for old phones with Android Open Accessory v2 Audio support
@@ -82,7 +96,17 @@ android {
     signingConfigs {
         release
     }
-    if (isRunningOnCI) {
+    if (keystoreProps.containsKey("storeFile")) {
+        // fork-local keystore from keystore.properties
+        signingConfigs.release.storeFile = rootProject.file(keystoreProps["storeFile"])
+        signingConfigs.release.storePassword = keystoreProps["storePassword"]
+        signingConfigs.release.keyAlias = keystoreProps["keyAlias"]
+        signingConfigs.release.keyPassword = keystoreProps["keyPassword"]
+        signingConfigs.debug.storeFile = signingConfigs.release.storeFile
+        signingConfigs.debug.storePassword = signingConfigs.release.storePassword
+        signingConfigs.debug.keyAlias = signingConfigs.release.keyAlias
+        signingConfigs.debug.keyPassword = signingConfigs.release.keyPassword
+    } else if (isRunningOnCI) {
         // configure keystore
         signingConfigs.release.storeFile = file("../keystore.jks")
         signingConfigs.release.storePassword = System.getenv("KEYSTORE_PASSWORD")
@@ -164,7 +188,7 @@ android {
         gmap {
             dimension "map"
             // load api keys from ~/.gradle/gradle.properties
-            manifestPlaceholders = [spotify_api_key: System.env.AndroidAutoIdrive_SpotifyApiKey ? System.env.AndroidAutoIdrive_SpotifyApiKey : AndroidAutoIdrive_SpotifyApiKey,
+            manifestPlaceholders = [spotify_api_key: spotifyClientId,
                                     gmaps_api_key: System.env.AndroidAutoIdrive_GmapsApiKey ? System.env.AndroidAutoIdrive_GmapsApiKey : AndroidAutoIdrive_GmapsApiKey,
                                     appAuthRedirectScheme: defaultConfig.applicationId]
         }
@@ -203,7 +227,7 @@ android {
 
     if (!isRunningOnCI) {
         tasks.register("assertSpotifyApiKey") { doLast {
-            if ((System.env.AndroidAutoIdrive_SpotifyApiKey ? System.env.AndroidAutoIdrive_SpotifyApiKey : AndroidAutoIdrive_SpotifyApiKey) == "invalid") {
+            if ((spotifyClientId) == "invalid") {
                 throw new GradleException("Please configure a Spotify API key in your gradle.properties, or set it to \"unset\" to disable the Spotify functionality\nSee https://bimmergestalt.github.io/AAIdrive/developers")
             }
         }}
