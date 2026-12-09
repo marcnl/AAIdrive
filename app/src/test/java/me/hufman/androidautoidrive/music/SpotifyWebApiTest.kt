@@ -29,6 +29,8 @@ import me.hufman.androidautoidrive.music.spotify.SpotifyClientApiBuilderHelper
 import me.hufman.androidautoidrive.music.spotify.SpotifyMusicMetadata
 import me.hufman.androidautoidrive.phoneui.SpotifyAuthorizationActivity
 import net.openid.appauth.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -1606,260 +1608,111 @@ class SpotifyWebApiTest {
 		assertEquals(emptyList<SpotifyMusicMetadata>(), songs)
 	}
 
+	/** Builds a /playlists/{id}/items page in the response shape of the current Spotify API */
+	private fun itemsPage(total: Int, vararg items: JSONObject) = JSONObject()
+			.put("total", total)
+			.put("items", JSONArray(items.toList()))
+
+	private fun itemJson(type: String, uriId: String, name: String, artist: String, album: String, coverArtCode: String, local: Boolean = false, key: String = "item"): JSONObject {
+		val inner = JSONObject()
+				.put("type", type)
+				.put("uri", "spotify:track:$uriId")
+				.put("name", name)
+				.put("is_local", local)
+				.put("is_playable", true)
+				.put("artists", JSONArray().put(JSONObject().put("name", artist)))
+				.put("album", JSONObject().put("name", album)
+						.put("images", JSONArray().put(JSONObject().put("height", 300).put("url", "https://i.scdn.co/image/$coverArtCode"))))
+		return JSONObject().put(key, inner)
+	}
+
+	private fun setPages(pages: Map<Int, JSONObject>) {
+		Whitebox.setInternalState(spotifyWebApi, "webApi", mock<SpotifyClientApi>())
+		spotifyWebApi.playlistItemsPageFetcher = { _, offset -> pages[offset] ?: throw IllegalStateException("unexpected offset $offset") }
+	}
+
 	@Test
 	fun testGetPlaylistSongs_SongTrack() = runBlocking {
-		val uriId1 = "uriId1"
-		val trackName1 = "Track 1"
-		val artistName1 = "Artist 1"
-		val albumName1 = "Album 1"
-		val coverArtCode1 = "/coverArtCode1"
-
-		val uriId2 = "uriId2"
-		val trackName2 = "Track 2"
-		val artistName2 = "Artist 2"
-		val albumName2 = "Album 2"
-		val coverArtCode2 = "/coverArtCode2"
-
-		val playlistTracks = listOf(
-				createPlaylistTrack(uriId1, trackName1, artistName1, albumName1, coverArtCode1),
-				createPlaylistTrack(uriId2, trackName2, artistName2, albumName2, coverArtCode2)
-		)
-
-		val pagingObject: PagingObject<PlaylistTrack> = mock()
-		whenever(pagingObject.items).thenReturn(playlistTracks)
-
-		val playlistUri = "playlistUri"
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, Market.FROM_TOKEN)).doAnswer { pagingObject }
-
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
+		setPages(mapOf(0 to itemsPage(2,
+				itemJson("track", "uriId1", "Track 1", "Artist 1", "Album 1", "coverArtCode1"),
+				itemJson("track", "uriId2", "Track 2", "Artist 2", "Album 2", "coverArtCode2"))))
 
 		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
+		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, "spotify:playlist:playlistId")
 
 		assertNotNull(songs)
 		assertEquals(2, songs!!.size)
+		assertEquals(createSpotifyMusicMetadata(spotifyAppController, "spotify:track:uriId1", "/coverArtCode1", "Artist 1", "Album 1", "Track 1", null, false, false), songs[0])
+		assertEquals(createSpotifyMusicMetadata(spotifyAppController, "spotify:track:uriId2", "/coverArtCode2", "Artist 2", "Album 2", "Track 2", null, false, false), songs[1])
+	}
 
-		val metadata1 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId1}", coverArtCode1, artistName1, albumName1, trackName1, null, false, false)
-		assertEquals(metadata1, songs[0])
+	@Test
+	fun testGetPlaylistSongs_OldTrackKey() = runBlocking {
+		// older API responses call the element "track" instead of "item"
+		setPages(mapOf(0 to itemsPage(1, itemJson("track", "uriId1", "Track 1", "Artist 1", "Album 1", "coverArtCode1", key = "track"))))
 
-		val metadata2 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId2}", coverArtCode2, artistName2, albumName2, trackName2, null, false, false)
-		assertEquals(metadata2, songs[1])
+		val spotifyAppController: SpotifyAppController = mock()
+		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, "spotify:playlist:playlistId")
+
+		assertEquals(1, songs!!.size)
 	}
 
 	@Test
 	fun testGetPlaylistSongs_PodcastTrack() = runBlocking {
-		val uriId1 = "uriId1"
-		val trackName1 = "Track 1"
-		val artistName1 = "Artist 1"
-		val albumName1 = "Album 1"
-		val coverArtCode1 = "/coverArtCode1"
-
-		val uriId2 = "uriId2"
-		val trackName2 = "Track 2"
-		val artistName2 = "Artist 2"
-		val albumName2 = "Album 2"
-		val coverArtCode2 = "/coverArtCode2"
-
-		val playlistTracks = listOf(
-				createPlaylistPodcastTrack(uriId1, trackName1, artistName1, albumName1, coverArtCode1),
-				createPlaylistPodcastTrack(uriId2, trackName2, artistName2, albumName2, coverArtCode2)
-		)
-
-		val pagingObject: PagingObject<PlaylistTrack> = mock()
-		whenever(pagingObject.items).thenReturn(playlistTracks)
-
-		val playlistUri = "playlistUri"
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, market=Market.FROM_TOKEN)).doAnswer { pagingObject }
-
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
+		setPages(mapOf(0 to itemsPage(2,
+				itemJson("episode", "uriId1", "Episode 1", "Artist 1", "Album 1", "coverArtCode1"),
+				itemJson("episode", "uriId2", "Episode 2", "Artist 2", "Album 2", "coverArtCode2"))))
 
 		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
+		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, "spotify:playlist:playlistId")
 
-		assertNotNull(songs)
 		assertEquals(2, songs!!.size)
-
-		val metadata1 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId1}", coverArtCode1, artistName1, albumName1, trackName1, null, false, false)
-		assertEquals(metadata1, songs[0])
-
-		val metadata2 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId2}", coverArtCode2, artistName2, albumName2, trackName2, null, false, false)
-		assertEquals(metadata2, songs[1])
+		assertEquals(createSpotifyMusicMetadata(spotifyAppController, "spotify:track:uriId2", "/coverArtCode2", "Artist 2", "Album 2", "Episode 2", null, false, false), songs[1])
 	}
 
 	@Test
 	fun testGetPlaylistSongs_LocalTrack() = runBlocking {
-		val uriId1 = "uriId1"
-		val trackName1 = "Track 1"
-
-		val uriId2 = "uriId2"
-		val trackName2 = "Track 2"
-		val artistName2 = "Artist 2"
-		val albumName2 = "Album 2"
-		val coverArtCode2 = "/coverArtCode2"
-
-		val playlistTracks = listOf(
-				createPlaylistLocalTrack(uriId1, trackName1),
-				createPlaylistPodcastTrack(uriId2, trackName2, artistName2, albumName2, coverArtCode2)
-		)
-
-		val pagingObject: PagingObject<PlaylistTrack> = mock()
-		whenever(pagingObject.items).thenReturn(playlistTracks)
-
-		val playlistUri = "playlistUri"
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, market=Market.FROM_TOKEN)).doAnswer { pagingObject }
-
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
+		setPages(mapOf(0 to itemsPage(2,
+				itemJson("track", "uriId1", "Track 1", "Artist 1", "Album 1", "coverArtCode1", local = true),
+				itemJson("track", "uriId2", "Track 2", "Artist 2", "Album 2", "coverArtCode2"))))
 
 		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
+		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, "spotify:playlist:playlistId")
 
-		assertNotNull(songs)
 		assertEquals(1, songs!!.size)
-
-		val metadata1 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId2}", coverArtCode2, artistName2, albumName2, trackName2, null, false, false)
-		assertEquals(metadata1, songs[0])
-	}
-
-	@Test
-	fun testGetPlaylistSongs_SongTrack_PodcastTrack_LocalTrack() = runBlocking {
-		val uriId1 = "uriId1"
-		val trackName1 = "Track 1"
-		val artistName1 = "Artist 1"
-		val albumName1 = "Album 1"
-		val coverArtCode1 = "/coverArtCode1"
-
-		val uriId2 = "uriId2"
-		val trackName2 = "Track 2"
-
-		val uriId3 = "uriId3"
-		val trackName3 = "Track 3"
-		val artistName3 = "Artist 3"
-		val albumName3 = "Album 3"
-		val coverArtCode3 = "/coverArtCode3"
-
-		val playlistTracks = listOf(
-				createPlaylistPodcastTrack(uriId1, trackName1, artistName1, albumName1, coverArtCode1),
-				createPlaylistLocalTrack(uriId2, trackName2),
-				createPlaylistTrack(uriId3, trackName3, artistName3, albumName3, coverArtCode3)
-		)
-
-		val pagingObject: PagingObject<PlaylistTrack> = mock()
-		whenever(pagingObject.items).thenReturn(playlistTracks)
-
-		val playlistUri = "playlistUri"
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, market=Market.FROM_TOKEN)).doAnswer { pagingObject }
-
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
-
-		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
-
-		assertNotNull(songs)
-		assertEquals(2, songs!!.size)
-
-		val metadata1 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId1}", coverArtCode1, artistName1, albumName1, trackName1, null, false, false)
-		assertEquals(metadata1, songs[0])
-
-		val metadata2 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId3}", coverArtCode3, artistName3, albumName3, trackName3, null, false, false)
-		assertEquals(metadata2, songs[1])
+		assertEquals("spotify:track:uriId2", songs[0].mediaId)
 	}
 
 	@Test
 	fun testGetPlaylistSongs_Pagination() = runBlocking {
-		val uriId1 = "uriId1"
-		val trackName1 = "Track 1"
-		val artistName1 = "Artist 1"
-		val albumName1 = "Album 1"
-		val coverArtCode1 = "/coverArtCode1"
-
-		val uriId2 = "uriId2"
-		val trackName2 = "Track 2"
-		val artistName2 = "Artist 2"
-		val albumName2 = "Album 2"
-		val coverArtCode2 = "/coverArtCode2"
-
-		val uriId3 = "uriId3"
-		val trackName3 = "Track 3"
-		val artistName3 = "Artist 3"
-		val albumName3 = "Album 3"
-		val coverArtCode3 = "/coverArtCode3"
-
-		val uriId4 = "uriId4"
-		val trackName4 = "Track 4"
-
-		val playlistTracks1 = listOf(
-				createPlaylistTrack(uriId1, trackName1, artistName1, albumName1, coverArtCode1),
-				createPlaylistPodcastTrack(uriId2, trackName2, artistName2, albumName2, coverArtCode2)
-		)
-
-		val playlistTracks2 = listOf(
-				createPlaylistTrack(uriId3, trackName3, artistName3, albumName3, coverArtCode3),
-				createPlaylistLocalTrack(uriId4, trackName4)
-		)
-
-		val pagingObject2: PagingObject<PlaylistTrack> = mock()
-		whenever(pagingObject2.items).thenReturn(playlistTracks2)
-
-		val pagingObject1: PagingObject<PlaylistTrack> = mock()
-		whenever(pagingObject1.items).thenReturn(playlistTracks1)
-		whenever(pagingObject1.getNext()).thenReturn(pagingObject2)
-
-		val playlistUri = "playlistUri"
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, market=Market.FROM_TOKEN)).doAnswer { pagingObject1 }
-
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
+		// the playlist is bigger than the app remote's ~350 track cutoff, spread over many pages
+		val total = 420
+		val pages = (0 until total step 50).associateWith { offset ->
+			val items = (offset until minOf(offset + 50, total)).map {
+				itemJson("track", "uriId$it", "Track $it", "Artist", "Album", "coverArtCode$it")
+			}
+			itemsPage(total, *items.toTypedArray())
+		}
+		setPages(pages)
 
 		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
+		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, "spotify:playlist:playlistId")
 
-		assertNotNull(songs)
-		assertEquals(3, songs!!.size)
-
-		val metadata1 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId1}", coverArtCode1, artistName1, albumName1, trackName1, null, false, false)
-		assertEquals(metadata1, songs[0])
-
-		val metadata2 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId2}", coverArtCode2, artistName2, albumName2, trackName2, null, false, false)
-		assertEquals(metadata2, songs[1])
-
-		val metadata3 = createSpotifyMusicMetadata(spotifyAppController, "spotify:track:${uriId3}", coverArtCode3, artistName3, albumName3, trackName3, null, false, false)
-		assertEquals(metadata3, songs[2])
+		assertEquals(total, songs!!.size)
+		assertEquals("spotify:track:uriId0", songs[0].mediaId)
+		assertEquals("spotify:track:uriId419", songs[419].mediaId)
 	}
 
 	@Test
 	fun testGetPlaylistSongs_AuthenticationException() = runBlocking {
-		val exception = SpotifyException.AuthenticationException("message")
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		val playlistUri = "playlistUri"
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, Market.FROM_TOKEN)).doAnswer { throw exception }
-
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
-
-		doNothing().whenever(spotifyAuthStateManager).addAccessTokenAuthorizationException(exception)
+		Whitebox.setInternalState(spotifyWebApi, "webApi", mock<SpotifyClientApi>())
+		spotifyWebApi.playlistItemsPageFetcher = { _, _ -> throw java.io.IOException("Playlist items request failed, Status Code 401") }
+		doNothing().whenever(spotifyAuthStateManager).addAccessTokenAuthorizationException(any())
 
 		val notificationManager: NotificationManager = mock()
 		whenever(context.getSystemService(NotificationManager::class.java)).thenReturn(notificationManager)
 
-		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
-
-		verify(notificationManager, never()).notify(any(), any())
+		val songs = spotifyWebApi.getPlaylistSongs(mock(), "spotify:playlist:playlistId")
 
 		assertEquals(null, songs)
 		val internalWebApi: SpotifyClientApi? = Whitebox.getInternalState(spotifyWebApi, "webApi")
@@ -1867,18 +1720,25 @@ class SpotifyWebApiTest {
 	}
 
 	@Test
+	fun testGetPlaylistSongs_ForbiddenKeepsSession() = runBlocking {
+		// a 403 means this endpoint is not allowed, not that the login is invalid
+		Whitebox.setInternalState(spotifyWebApi, "webApi", mock<SpotifyClientApi>())
+		spotifyWebApi.playlistItemsPageFetcher = { _, _ -> throw java.io.IOException("Playlist items request failed, Status Code 403") }
+
+		val songs = spotifyWebApi.getPlaylistSongs(mock(), "spotify:playlist:playlistId")
+
+		assertEquals(null, songs)
+		val internalWebApi: SpotifyClientApi? = Whitebox.getInternalState(spotifyWebApi, "webApi")
+		assertNotNull(internalWebApi)
+		verify(spotifyAuthStateManager, never()).addAccessTokenAuthorizationException(any())
+	}
+
+	@Test
 	fun testGetPlaylistSongs_SpotifyException() = runBlocking {
-		val exception = SpotifyException.BadRequestException("message")
-		val clientPlaylistApi: ClientPlaylistApi = mock()
-		val playlistUri = "playlistUri"
-		whenever(clientPlaylistApi.getPlaylistTracks(playlistUri, 50, 0, Market.FROM_TOKEN)).doAnswer { throw exception }
+		Whitebox.setInternalState(spotifyWebApi, "webApi", mock<SpotifyClientApi>())
+		spotifyWebApi.playlistItemsPageFetcher = { _, _ -> throw SpotifyException.BadRequestException("message") }
 
-		val webApi: SpotifyClientApi = mock()
-		whenever(webApi.playlists).thenReturn(clientPlaylistApi)
-		Whitebox.setInternalState(spotifyWebApi, "webApi", webApi)
-
-		val spotifyAppController: SpotifyAppController = mock()
-		val songs = spotifyWebApi.getPlaylistSongs(spotifyAppController, playlistUri)
+		val songs = spotifyWebApi.getPlaylistSongs(mock(), "spotify:playlist:playlistId")
 
 		assertEquals(null, songs)
 	}

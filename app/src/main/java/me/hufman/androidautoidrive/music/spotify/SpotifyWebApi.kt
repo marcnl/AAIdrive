@@ -15,7 +15,13 @@ import com.adamratzman.spotify.*
 import com.adamratzman.spotify.endpoints.pub.SearchApi
 import com.adamratzman.spotify.models.*
 import com.adamratzman.spotify.utils.Market
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import me.hufman.androidautoidrive.AppSettings
 import me.hufman.androidautoidrive.MutableAppSettings
 import me.hufman.androidautoidrive.R
@@ -34,6 +40,7 @@ import kotlin.collections.ArrayList
 class SpotifyWebApi private constructor(val context: Context, val appSettings: MutableAppSettings) {
 	companion object {
 		const val TAG = "SpotifyWebApi"
+		const val FIX_TAG = "SpotifyFix"
 		const val NOTIFICATION_CHANNEL_ID = "SpotifyAuthorization"
 		const val NOTIFICATION_REQ_ID = 56
 		const val LIKED_SONGS_PLAYLIST_NAME = "AAIDRIVE_LIKED_SONGS"
@@ -79,25 +86,84 @@ class SpotifyWebApi private constructor(val context: Context, val appSettings: M
 			return@executeApiCall emptyList()
 		}
 
+		// Spotify removed /playlists/{id}/tracks (Feb 2026) in favor of /playlists/{id}/items,
+		// which the Kotlin library doesn't know about, so page through it directly
+		val playlistId = playlistUri.substringAfterLast(":")
 		val songs: ArrayList<SpotifyMusicMetadata> = ArrayList()
-
-		var pagedSongs = webApi?.playlists?.getPlaylistTracks(playlistUri, 50, 0, Market.FROM_TOKEN)
-		while(pagedSongs != null) {
-			pagedSongs.items.forEach { playlistTrack ->
-				val track = playlistTrack.track?.asTrack
-				if (track != null && track.isPlayable) {
-					songs.add(createSpotifyMusicMetadataFromTrack(track, spotifyAppController))
-				}
-
-				val episodeTrack = playlistTrack.track?.asPodcastEpisodeTrack
-				if (episodeTrack != null && episodeTrack.isPlayable) {
-					songs.add(createSpotifyMusicMetadataFromPodcastEpisodeTrack(episodeTrack, spotifyAppController))
-				}
+		var offset = 0
+		var total = Int.MAX_VALUE
+		var pages = 0
+		while (offset < total) {
+			val page = playlistItemsPageFetcher(playlistId, offset)
+			total = page.optInt("total", 0)
+			val items = page.optJSONArray("items")
+			pages++
+			Log.d(FIX_TAG, "Playlist $playlistId page $pages: offset=$offset returned=${items?.length() ?: 0} total=$total")
+			if (items == null || items.length() == 0) {
+				break
 			}
-			pagedSongs = pagedSongs.getNext()
+			for (i in 0 until items.length()) {
+				// the new API calls the element "item", the old one called it "track"
+				val entry = items.optJSONObject(i) ?: continue
+				val item = entry.optJSONObject("item") ?: entry.optJSONObject("track") ?: continue
+				if (item.optBoolean("is_local", false) || !item.optBoolean("is_playable", true)) {
+					continue
+				}
+				val type = item.optString("type")
+				if (type != "track" && type != "episode") {
+					continue
+				}
+				val mediaId = item.optString("uri")
+				if (mediaId.isEmpty()) {
+					continue
+				}
+				val artists = item.optJSONArray("artists")?.let { arr ->
+					(0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name") }.joinToString(", ")
+				}
+				val albumJson = item.optJSONObject("album") ?: item.optJSONObject("show")
+				val coverArtUri = albumJson?.optJSONArray("images")?.let { arr ->
+					getCoverArtUriFromUrls((0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+							.map { it.optString("url") to (if (it.isNull("height")) null else it.optInt("height")) })
+				}
+				songs.add(SpotifyMusicMetadata(spotifyAppController, mediaId, mediaId.hashCode().toLong(), coverArtUri,
+						artists, albumJson?.optString("name"), item.optString("name")))
+			}
+			offset += items.length()
 		}
+		Log.i(FIX_TAG, "Loaded ${songs.size} playable tracks of $total for playlist $playlistId in $pages pages")
 
 		return@executeApiCall songs
+	}
+
+	/** Fetches one page of playlist items, replaceable for tests */
+	internal var playlistItemsPageFetcher: suspend (playlistId: String, offset: Int) -> JSONObject = { playlistId, offset ->
+		fetchPlaylistItemsPage(playlistId, offset)
+	}
+
+	private suspend fun fetchPlaylistItemsPage(playlistId: String, offset: Int): JSONObject {
+		val api = webApi ?: throw IOException("Web API is not available, Status Code 401")
+		if (api.token.shouldRefresh()) {
+			api.refreshToken()
+		}
+		val accessToken = api.token.accessToken
+		return withContext(Dispatchers.IO) {
+		val url = URL("https://api.spotify.com/v1/playlists/$playlistId/items?limit=50&offset=$offset&market=from_token&additional_types=track,episode")
+		val connection = url.openConnection() as HttpURLConnection
+		try {
+			connection.setRequestProperty("Authorization", "Bearer $accessToken")
+			connection.connectTimeout = 15000
+			connection.readTimeout = 30000
+			val code = connection.responseCode
+			if (code != 200) {
+				val body = connection.errorStream?.bufferedReader()?.use { it.readText() }
+				Log.w(FIX_TAG, "Playlist items request for $playlistId offset $offset failed with HTTP $code: $body")
+				throw IOException("Playlist items request failed, Status Code $code")
+			}
+			JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+		} finally {
+			connection.disconnect()
+		}
+		}
 	}
 
 	/**
@@ -314,10 +380,13 @@ class SpotifyWebApi private constructor(val context: Context, val appSettings: M
 			Log.e(TAG, errorMessage + " due to authentication error with the message: ${e.message}")
 			deauthorizeWebApiSession(e)
 		} catch (e: Exception) {
-			if (e.message?.contains("Status Code 403") == true) {
+			if (e.message?.contains("Status Code 401") == true) {
 				Log.e(TAG, errorMessage + " due to unauthorized error with the message: ${e.message}")
 				deauthorizeWebApiSession(e)
 			} else {
+				// A 403 only means this endpoint is not allowed for this app or playlist, it does not
+				// mean that the login is invalid, so keep the session
+				Log.w(FIX_TAG, errorMessage)
 				Log.e(TAG, errorMessage + " due to exception with the message: ${e.message}")
 			}
 		}
@@ -446,13 +515,17 @@ class SpotifyWebApi private constructor(val context: Context, val appSettings: M
 	 * returned.
 	 */
 	private fun getCoverArtUri(images: List<SpotifyImage>, heightToMatch: Int = 300): String? {
-		val sortedImages = images.sortedBy { it.height }
-		var coverArtIndex = sortedImages.indexOfFirst { (it.height ?: 0) >= heightToMatch }
+		return getCoverArtUriFromUrls(images.map { it.url to it.height }, heightToMatch)
+	}
+
+	private fun getCoverArtUriFromUrls(images: List<Pair<String, Int?>>, heightToMatch: Int = 300): String? {
+		val sortedImages = images.sortedBy { it.second }
+		var coverArtIndex = sortedImages.indexOfFirst { (it.second ?: 0) >= heightToMatch }
 		if (coverArtIndex == -1 && images.size == 1) {
 			coverArtIndex = 0
 		}
 		return if (coverArtIndex != -1) {
-			val imageUrl = sortedImages[coverArtIndex].url
+			val imageUrl = sortedImages[coverArtIndex].first
 			val coverArtCode = imageUrl.substring(imageUrl.lastIndexOf("/")+1)
 			"spotify:image:$coverArtCode"
 		} else {
