@@ -678,6 +678,41 @@ class SpotifyMusicAppControllerTest {
 	}
 
 	@Test
+	fun testQueue_CurrentTrackNotInContext() {
+		val songs = listOf(
+				SpotifyMusicMetadata(controller, "mediaId1", 1, null, "Artist 1", "Album 1", "Title 1"),
+				SpotifyMusicMetadata(controller, "mediaId2", 2, null, "Artist 2", "Album 2", "Title 2")
+		)
+		controller.queueMetadata = QueueMetadata("title", "subtitle", songs, null, "playlistUri")
+
+		// a track from the context is shown as it is
+		controller.currentTrack = MusicMetadata(mediaId = "mediaId2", queueId = 2, title = "Title 2")
+		assertEquals(songs, controller.getQueue()!!.songs)
+
+		// a track that isn't part of the context, such as one from smart shuffle, is added
+		// right after the last known position, so that the car doesn't end up with only the
+		// previous and next buttons and its list layout stays the same
+		val outsideTrack = MusicMetadata(mediaId = "mediaId9", queueId = 9, title = "Title 9")
+		controller.currentTrack = outsideTrack
+		val queue = controller.getQueue()!!
+		assertEquals(listOf<MusicMetadata>(songs[0], songs[1], outsideTrack), queue.songs)
+		// and when the context's next track plays, the list is back to normal
+		controller.currentTrack = MusicMetadata(mediaId = "mediaId1", queueId = 1, title = "Title 1")
+		assertEquals(songs, controller.getQueue()!!.songs)
+		assertEquals("playlistUri", queue.mediaId)
+	}
+
+	@Test
+	fun testQueue_ClearedWhenContextChanges() = runBlockingTest {
+		controller.queueMetadata = QueueMetadata("old", null, listOf(MusicMetadata(mediaId = "mediaId1", queueId = 1)), null, "oldUri")
+		controller.currentPlayerContext = PlayerContext("oldUri", "old", "", "playlist")
+
+		// the old queue must not be shown for the new context while it loads
+		playlistCallback.lastValue.onEvent(PlayerContext("newUri", "new", "", "playlist"))
+		assertNull(controller.getQueue())
+	}
+
+	@Test
 	fun testQueue_Playlist_WebAPINotLoaded() = runBlockingTest {
 		val playerContext = PlayerContext("playlistUri", "title", "subtitle", "playlist")
 		val queueImageUri = ImageUri("imageUri")

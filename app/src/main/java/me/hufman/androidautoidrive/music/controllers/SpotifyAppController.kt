@@ -28,10 +28,14 @@ import me.hufman.androidautoidrive.utils.PackageManagerCompat.getApplicationInfo
 import me.hufman.androidautoidrive.utils.PackageManagerCompat.getPackageInfoCompat
 import me.hufman.androidautoidrive.utils.Utils
 import java.util.*
+import kotlin.math.min
 
 class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val webApi: SpotifyWebApi, val appSettings: MutableAppSettings, val isProbing: Boolean): MusicAppController {
 	companion object {
 		const val TAG = "SpotifyAppController"
+		const val FIX_TAG = "SpotifyFix"
+		const val QUEUE_RETRY_INTERVAL_MS = 5000L
+		const val QUEUE_MAX_RETRIES = 5
 		val REDIRECT_URI: String = BuildConfig.SPOTIFY_REDIRECT_URI
 
 		fun getClientId(context: Context): String {
@@ -203,6 +207,9 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 	var createQueueMetadataJob: Job? = null
 	var defaultDispatcher = Dispatchers.Default
 	var onQueueLoaded: (() -> Unit)? = null
+	private var queueLoadStartedAt = 0L     // when the queue load for the current context last started
+	private var lastQueueIndex = -1        // where in the context the last known playing track was
+	private var queueLoadAttempts = 0       // how many loads were started for the current context
 	val gson: Gson = Gson()
 
 	init {
@@ -246,6 +253,10 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 			// update a progress bar
 			position = PlaybackPosition(playerState.isPaused, false, lastPosition = playerState.playbackPosition, maximumPosition = playerState.track.duration)
 
+			// the player state and the player context arrive separately, so a queue load that
+			// failed or was dropped is retried whenever the player state changes
+			ensureQueueLoaded("player state, shuffle=${playerState.playbackOptions.isShuffling}")
+
 			callback?.invoke(this)
 		}
 
@@ -269,22 +280,61 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 
 				webApi.clearPendingQueueMetadataCreate()
 
-				val isLikedSongsPlaylist = playerContext.type == "your_library" || playerContext.type == "your_library_tracks"
-				val isArtistPlaylist = playerContext.type == "artist" || playerContext.type == "your_library_artist"
-				val isPodcastPlaylist = playerContext.type == "show"
-				if (isLikedSongsPlaylist || playerContext.title == SpotifyWebApi.LIKED_SONGS_PLAYLIST_NAME) {
-					createLikedSongsQueueMetadata()
-				} else if (isArtistPlaylist || playerContext.title == SpotifyWebApi.ARTIST_SONGS_PLAYLIST_NAME) {
-					createArtistTopSongsQueueMetadata()
-				} else if (isPodcastPlaylist) {
-					createPodcastQueueMetadata(playerContext)
-				} else {
-					createPlaylistQueueMetadata(playerContext, true)
-				}
+				// the old queue belongs to the old context, don't show it next to the new song
+				queueMetadata = null
+				lastQueueIndex = -1
+				queueLoadAttempts = 0
+				startQueueLoad(playerContext)
 			}
 
 			callback?.invoke(this)
 		}
+	}
+
+	/**
+	 * Starts loading the [QueueMetadata] for the supplied context, picking the loader by context type
+	 */
+	private fun startQueueLoad(playerContext: PlayerContext) {
+		queueLoadStartedAt = System.currentTimeMillis()
+		queueLoadAttempts++
+		Log.i(FIX_TAG, "Loading queue for ${playerContext.uri} (type=${playerContext.type}, attempt $queueLoadAttempts)")
+		val isLikedSongsPlaylist = playerContext.type == "your_library" || playerContext.type == "your_library_tracks"
+		val isArtistPlaylist = playerContext.type == "artist" || playerContext.type == "your_library_artist"
+		val isPodcastPlaylist = playerContext.type == "show"
+		if (isLikedSongsPlaylist || playerContext.title == SpotifyWebApi.LIKED_SONGS_PLAYLIST_NAME) {
+			createLikedSongsQueueMetadata()
+		} else if (isArtistPlaylist || playerContext.title == SpotifyWebApi.ARTIST_SONGS_PLAYLIST_NAME) {
+			createArtistTopSongsQueueMetadata()
+		} else if (isPodcastPlaylist) {
+			createPodcastQueueMetadata(playerContext)
+		} else {
+			createPlaylistQueueMetadata(playerContext, true)
+		}
+	}
+
+	/**
+	 * If the current context has no queue, for example because a load failed, was cancelled or lost
+	 * a race with the player state, try loading it again. Rate limited, and gives up after a few tries.
+	 */
+	private fun ensureQueueLoaded(reason: String) {
+		val uri = currentPlayerContext.uri
+		if (uri.isNullOrBlank()) {
+			Log.d(FIX_TAG, "No queue, the player context has no uri yet ($reason)")
+			return
+		}
+		if (queueMetadata?.songs?.isNotEmpty() == true) {
+			return
+		}
+		val sinceLastAttempt = System.currentTimeMillis() - queueLoadStartedAt
+		if (sinceLastAttempt < QUEUE_RETRY_INTERVAL_MS) {
+			return      // a load is probably still in progress
+		}
+		if (queueLoadAttempts >= QUEUE_MAX_RETRIES) {
+			Log.w(FIX_TAG, "Queue for $uri is still empty after $queueLoadAttempts attempts, giving up ($reason)")
+			return
+		}
+		Log.w(FIX_TAG, "Queue for $uri is empty ${sinceLastAttempt}ms after the last load started, retrying ($reason)")
+		startQueueLoad(currentPlayerContext)
 	}
 
 	/**
@@ -513,13 +563,26 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 	 * Creates the [QueueMetadata] for the provided [PlayerContext].
 	 */
 	private fun createQueueMetadataFromPlayerContext(playerContext: PlayerContext, queueItems: List<MusicMetadata>) {
+		if (currentPlayerContext.uri != playerContext.uri) {
+			Log.d(FIX_TAG, "Dropping the queue loaded for ${playerContext.uri}, now playing ${currentPlayerContext.uri}")
+			return
+		}
+		if (queueItems.isEmpty()) {
+			// don't store an empty queue, leave it unset so that it gets retried
+			Log.w(FIX_TAG, "Queue for ${playerContext.uri} loaded with no tracks")
+			return
+		}
+		Log.i(FIX_TAG, "Queue for ${playerContext.uri} has ${queueItems.size} tracks")
 		// builds the QueueMetadata while waiting for cover art to load
 		queueMetadata = QueueMetadata(playerContext.title, playerContext.subtitle, queueItems, mediaId = playerContext.uri)
 		currentPlayerContext = PlayerContext(playerContext.uri, playerContext.title, playerContext.subtitle, playerContext.type)
 
 		GlobalScope.launch(defaultDispatcher) {
 			val coverArt = getQueueCoverArt()
-			queueMetadata = QueueMetadata(playerContext.title, playerContext.subtitle, queueItems, coverArt, playerContext.uri)
+			// the cover art can arrive after the user moved on to another context
+			if (currentPlayerContext.uri == playerContext.uri) {
+				queueMetadata = QueueMetadata(playerContext.title, playerContext.subtitle, queueItems, coverArt, playerContext.uri)
+			}
 		}
 
 		onQueueLoaded?.invoke()
@@ -575,10 +638,14 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 	private fun loadPaginatedItems(destination: MutableList<MusicMetadata>, parentItem: ListItem,
 	                               stillValid: () -> Boolean, onComplete: (List<MusicMetadata>) -> Unit) {
 		remote.contentApi.getChildrenOfItem(parentItem, 200, destination.size).setResultCallback { items ->
-			if (items != null && stillValid()) {    // this is still a valid request
+			if (items == null) {
+				Log.w(FIX_TAG, "Spotify returned no content for ${parentItem.uri} at offset ${destination.size}")
+				if (stillValid()) onComplete(destination)
+			} else if (stillValid()) {    // this is still a valid request
 				destination.addAll(items.items.filterNotNull().map { listItem: ListItem ->
 					SpotifyMusicMetadata.fromSpotifyQueueListItem(this, listItem)
 				})
+				Log.d(FIX_TAG, "App remote page for ${parentItem.uri}: loaded ${destination.size} of ${items.total}")
 				if (destination.size < items.total && items.items.isNotEmpty()) {   // more tracks to load
 					loadPaginatedItems(destination, parentItem, stillValid, onComplete)
 				} else {
@@ -587,7 +654,8 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 			}
 		}.setErrorCallback {
 			Log.w(TAG, "Unable to fetch Spotify content", it)
-			onComplete(destination)
+			Log.w(FIX_TAG, "App remote failed loading ${parentItem.uri} after ${destination.size} items: $it")
+			if (stillValid()) onComplete(destination)
 		}
 	}
 
@@ -661,7 +729,24 @@ class SpotifyAppController(context: Context, val remote: SpotifyAppRemote, val w
 
 	override fun getQueue(): QueueMetadata? {
 		// unreliable per https://github.com/spotify/android-sdk/issues/10
-		return queueMetadata
+		val queue = queueMetadata
+		val songs = queue?.songs
+		val track = currentTrack
+		if (queue != null && songs != null && songs.isNotEmpty() && track != null) {
+			val index = songs.indexOfFirst { it.queueId == track.queueId }
+			if (index >= 0) {
+				lastQueueIndex = index
+			} else {
+				// The playing track isn't part of the context, such as with smart shuffle, a queued song
+				// or a relinked track. Without it the car would only show the previous/next buttons,
+				// so show the context's tracks with the current track inserted right after the last
+				// known position. That keeps the car's list layout, and its selection, where it was
+				val insertAt = min(lastQueueIndex + 1, songs.size)
+				Log.d(FIX_TAG, "Current track ${track.mediaId} is not in the ${songs.size} tracks of ${queue.mediaId}, adding it at position $insertAt")
+				return queue.copy(songs = songs.subList(0, insertAt) + track + songs.subList(insertAt, songs.size))
+			}
+		}
+		return queue
 	}
 
 	override fun getMetadata(): MusicMetadata? {
