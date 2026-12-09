@@ -1,3 +1,11 @@
+> **Personal fork of [BimmerGestalt/AAIdrive](https://github.com/BimmerGestalt/AAIdrive).** I forked this for my own BMW and Spotify setup, and fixed a few things that were broken for me:
+>
+> - **Large Spotify playlists** were cut off at about 350 tracks in the queue. Spotify retired the Web API endpoint the app used to load playlist tracks, so playlists are now loaded through the new `/playlists/{id}/items` endpoint, page by page. A single refused request no longer logs you out of the Spotify Web API either.
+> - **Shuffle sometimes showed no track list** in the car, only previous/next. The queue is now reloaded when a load fails, no longer mixes up old and new playlists, and still shows the list when the playing track (for example a Smart Shuffle pick) isn't part of the playlist.
+> - **Own build and signing:** a separate package name (`me.hufman.androidautoidrive.mine`), signing and Spotify client id read from local files that are not committed, and a Docker-based APK build in [`docker/`](docker/README.md). This build is not on the Play Store, you have to sideload it.
+>
+> Everything else is upstream's work. For the official app, use the upstream project; the changes here are small and could be offered upstream as pull requests.
+
 AAIdrive
 ========
 
@@ -8,8 +16,6 @@ AAIdrive
 [![Gitter](https://badges.gitter.im/AndroidAutoIdrive/community.svg)](https://gitter.im/AndroidAutoIdrive/community?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge)
 [![Buy Me A Coffee](https://img.shields.io/badge/support-buymeacoffee-5f7fff)](https://www.buymeacoffee.com/q4JVoxz)
 ![MIT Licensed](https://img.shields.io/github/license/BimmerGestalt/AAIdrive)
-
-<a href="https://play.google.com/store/apps/details?id=me.hufman.androidautoidrive"><img height="60" alt="Get it on Google Play" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png"/></a>
 
 The BMW/Mini IDrive NBT does not offer native Android Auto integration, but does provide a very powerful Connected Apps convergence option with tight integration points into the car. This project is an effort to implement most of the features of Android Auto as unofficial BMW/Mini Connected Apps.
 
@@ -30,7 +36,7 @@ Getting Started
 
 This app requires that the MyBMW or MINI app for your car is installed and that it can successfully enable your ID5+ car's [Apps checkbox](app/src/main/res-facets/tips/drawable/pic_btapp_bmw.jpg), or if your ID4 car has the [Connection Assistant option](app/src/main/res-facets/tips/drawable/pic_connassistant_bmw.jpg).
 
-Download the APK of the latest stable release from the [Releases page](https://github.com/BimmerGestalt/AAIdrive/releases/latest). Choose the one that says "sentry" to automatically upload crash reports, or choose "nonalytics" otherwise. It is also available on the [Google Play Store](https://play.google.com/store/apps/details?id=me.hufman.androidautoidrive). After starting, the app should detect the MyBMW app and start waiting for the car connection.
+Download the APK of the latest stable release from the [Releases page](https://github.com/BimmerGestalt/AAIdrive/releases/latest). Choose the one that says "sentry" to automatically upload crash reports, or choose "nonalytics" otherwise. After starting, the app should detect the MyBMW app and start waiting for the car connection.
 
 Also consider trying out the nightly build! It has the latest features and is a preview of the next release, so please consider installing the [nightly sentry build](https://bimmergestalt.s3.amazonaws.com/aaidrive/builds/androidautoidrive-latest-main-mapbox-sentry-release.apk) to automatically report crashes.
 The [nightly nonalytics build](https://bimmergestalt.s3.amazonaws.com/aaidrive/builds/androidautoidrive-latest-main-mapbox-nonalytics-release.apk) is available too.
